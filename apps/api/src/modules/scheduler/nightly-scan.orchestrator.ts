@@ -1,11 +1,12 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { ScanStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { ScannerService } from '../scanner/scanner.service.js';
 import { getNextMidnight } from '../../common/timezone.util.js';
 
 @Injectable()
-export class NightlyScanOrchestrator {
+export class NightlyScanOrchestrator implements OnApplicationBootstrap {
   private readonly logger = new Logger(NightlyScanOrchestrator.name);
   private isTicking = false;
 
@@ -13,6 +14,30 @@ export class NightlyScanOrchestrator {
     private readonly prisma: PrismaService,
     private readonly scannerService: ScannerService,
   ) {}
+
+  /**
+   * A crash or watch-restart mid-scan leaves that ScanLog stuck in RUNNING —
+   * nothing will ever complete it, and both the manual-scan gate and the
+   * morning-digest guard read it as a live scan. Close those out on boot,
+   * restricted to rows started before this process came up so a tick that
+   * beats us to it cannot have its fresh row marked failed.
+   */
+  async onApplicationBootstrap() {
+    const bootedAt = new Date();
+    const stale = await this.prisma.scanLog.updateMany({
+      where: { status: ScanStatus.RUNNING, startedAt: { lt: bootedAt } },
+      data: {
+        status: ScanStatus.FAILED,
+        completedAt: bootedAt,
+        errorMessage: 'Interrupted by server restart',
+      },
+    });
+    if (stale.count > 0) {
+      this.logger.log(
+        `Marked ${stale.count} interrupted scan(s) FAILED on startup`,
+      );
+    }
+  }
 
   /**
    * Evaluates due midnight scans every 60 seconds.

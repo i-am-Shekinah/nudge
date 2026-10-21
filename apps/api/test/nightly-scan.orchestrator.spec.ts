@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NightlyScanOrchestrator } from '../src/modules/scheduler/nightly-scan.orchestrator.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { ScannerService } from '../src/modules/scanner/scanner.service.js';
+import { ScanStatus } from '@prisma/client';
 
 describe('NightlyScanOrchestrator', () => {
   let orchestrator: NightlyScanOrchestrator;
@@ -25,6 +26,7 @@ describe('NightlyScanOrchestrator', () => {
       },
       scanLog: {
         create: vi.fn().mockResolvedValue({ id: 'scan-1' }),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
       },
     };
     scannerMock = { runScanPipeline: vi.fn().mockResolvedValue(undefined) };
@@ -95,5 +97,27 @@ describe('NightlyScanOrchestrator', () => {
     const advance = prismaMock.user.update.mock.calls[0]?.[0];
     expect(advance.data.nextScanAt.getTime()).toBeGreaterThan(Date.now());
     expect(scannerMock.runScanPipeline).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles scans orphaned by a restart when the process boots', async () => {
+    prismaMock.scanLog.updateMany.mockResolvedValue({ count: 1 });
+
+    await orchestrator.onApplicationBootstrap();
+
+    const call = prismaMock.scanLog.updateMany.mock.calls[0][0];
+    expect(call.where.status).toBe(ScanStatus.RUNNING);
+    expect(call.data.status).toBe(ScanStatus.FAILED);
+    expect(call.data.errorMessage).toMatch(/restart/i);
+  });
+
+  it('only reconciles rows started before boot, so a live scan is never marked failed', async () => {
+    // Cron ticks can start dispatching during startup; a row created after this
+    // process came up is genuinely in flight.
+    const beforeBoot = Date.now();
+    await orchestrator.onApplicationBootstrap();
+
+    const call = prismaMock.scanLog.updateMany.mock.calls[0][0];
+    expect(call.where.startedAt.lt.getTime()).toBeGreaterThanOrEqual(beforeBoot);
+    expect(call.where.startedAt.lt.getTime()).toBeLessThanOrEqual(Date.now());
   });
 });
