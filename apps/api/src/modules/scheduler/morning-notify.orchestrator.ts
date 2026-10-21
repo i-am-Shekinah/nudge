@@ -40,21 +40,27 @@ export class MorningNotifyOrchestrator {
       for (const user of dueUsers) {
         // A catch-up scan dispatched after downtime can start in the same tick
         // that this digest comes due; sending now would read 0 pending events
-        // and burn the slot. Defer while such a scan is in flight — or is due
-        // but not yet picked up, since tick order is not guaranteed — capped by
-        // a grace window so a hung scan cannot silence the digest forever.
+        // and burn the slot. Defer while a scan is in flight — running, or due
+        // but not yet picked up, since cron tick order is not guaranteed — so
+        // the digest reports what the scan actually found.
         const activeScan = await this.prisma.scanLog.findFirst({
           where: { userId: user.id, status: ScanStatus.RUNNING },
           orderBy: { startedAt: 'desc' },
         });
-        const GRACE_MS = 30 * 60 * 1000;
         const scanInFlight =
-          (user.gmailConnected && user.nextScanAt && user.nextScanAt <= now) ||
-          (activeScan !== null &&
-            now.getTime() - activeScan.startedAt.getTime() < GRACE_MS);
-        if (scanInFlight) {
+          activeScan !== null ||
+          (user.gmailConnected &&
+            user.nextScanAt !== null &&
+            user.nextScanAt <= now);
+        // Bounded patience, measured on the digest rather than the scan's age:
+        // a catch-up chunk can legitimately run well past 30 minutes on a heavy
+        // inbox, but a hung scan must never silence it indefinitely.
+        const MAX_DEFERRAL_MS = 2 * 60 * 60 * 1000;
+        const overdueByMs = now.getTime() - user.nextNotifyAt!.getTime();
+        if (scanInFlight && overdueByMs <= MAX_DEFERRAL_MS) {
           this.logger.log(
-            `Deferring morning digest for ${user.email}: scan in flight or due`,
+            `Deferring morning digest for ${user.email}: scan in flight, ` +
+              `digest ${Math.round(overdueByMs / 60_000)}m overdue`,
           );
           continue;
         }

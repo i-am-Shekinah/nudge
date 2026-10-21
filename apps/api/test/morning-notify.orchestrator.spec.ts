@@ -78,12 +78,31 @@ describe('MorningNotifyOrchestrator', () => {
     expect(prismaMock.user.update).not.toHaveBeenCalled();
   });
 
-  it('gives up deferring once the running scan is older than the grace window', async () => {
-    prismaMock.user.findMany.mockResolvedValue([{ ...baseUser, nextScanAt: null }]);
+  it('keeps deferring a legitimately long scan within the patience window', async () => {
+    // The hole this closes: a catch-up chunk on a heavy inbox can run well past
+    // 30 minutes, and a grace window keyed to the scan's age let the digest
+    // fire mid-scan — 0 events, slot burned, same silent loss as before.
+    prismaMock.user.findMany.mockResolvedValue([baseUser]);
+    prismaMock.scanLog.findFirst.mockResolvedValue({
+      id: 'scan-slow',
+      status: 'RUNNING',
+      startedAt: minutesAgo(45),
+    });
+
+    await orchestrator.dispatchDueMorningNotifications();
+
+    expect(notificationsMock.sendMorningSummary).not.toHaveBeenCalled();
+    expect(prismaMock.user.update).not.toHaveBeenCalled();
+  });
+
+  it('gives up deferring once the digest itself is overdue past the cap', async () => {
+    prismaMock.user.findMany.mockResolvedValue([
+      { ...baseUser, nextScanAt: null, nextNotifyAt: minutesAgo(3 * 60) },
+    ]);
     prismaMock.scanLog.findFirst.mockResolvedValue({
       id: 'scan-hung',
       status: 'RUNNING',
-      startedAt: minutesAgo(31),
+      startedAt: minutesAgo(200),
     });
 
     await orchestrator.dispatchDueMorningNotifications();
