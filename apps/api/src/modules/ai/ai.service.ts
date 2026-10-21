@@ -19,6 +19,9 @@ export function isQuotaExhaustedError(err: any): boolean {
   return /RESOURCE_EXHAUSTED|exceeded your current quota/i.test(text);
 }
 
+const TRANSIENT_ERROR_PATTERN =
+  /"code"\s*:\s*(429|5\d\d)|high demand|UNAVAILABLE|ECONNRESET|ETIMEDOUT|socket hang up|disconnected|fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|UND_ERR_/i;
+
 @Injectable()
 export class AiService {
   private readonly logger = new Logger(AiService.name);
@@ -224,13 +227,17 @@ ${email.snippet}${bodySection}
     // seconds — retrying burns time and buys nothing. The scanner aborts the
     // scan on it instead.
     if (isQuotaExhaustedError(err)) return false;
-    const code = err?.code ?? err?.status;
-    if (typeof code === 'number') {
-      return code === 429 || code >= 500;
+    // Every network-layer failure arrives as `TypeError: fetch failed` with the
+    // real reason buried in err.cause, so the chain has to be walked: a dropped
+    // connection to Google's edge is the common failure here, not a shed.
+    for (let e = err, depth = 0; e && depth < 4; e = e.cause, depth++) {
+      const code = e?.code ?? e?.status;
+      if (typeof code === 'number') {
+        return code === 429 || code >= 500;
+      }
+      if (TRANSIENT_ERROR_PATTERN.test(String(e?.message ?? ''))) return true;
     }
-    return /"code"\s*:\s*(429|5\d\d)|high demand|UNAVAILABLE|ECONNRESET|ETIMEDOUT|socket hang up|disconnected/i.test(
-      String(err?.message ?? ''),
-    );
+    return false;
   }
 
   /**

@@ -145,6 +145,27 @@ describe('AiService classification', () => {
     expect(generateMock).toHaveBeenCalledTimes(3);
   });
 
+  it('retries a network failure whose real reason sits in err.cause', async () => {
+    // Regression: this machine's Google edge drops connections constantly, and
+    // undici reports every such failure as `TypeError: fetch failed` with no
+    // code or status on the top-level error. It was therefore classified fatal,
+    // so one blip skipped a whole batch and could fail the entire scan.
+    const blip = () =>
+      Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('connect ETIMEDOUT 172.217.0.1:443'), {
+          code: 'ETIMEDOUT',
+        }),
+      });
+    generateMock
+      .mockRejectedValueOnce(blip())
+      .mockResolvedValueOnce(batchResponse([{ id: 'msg-1', result: event }]));
+
+    const result = await service.classifyEmail(email, 'UTC');
+
+    expect(result?.title).toBe('BrightPath technical assessment');
+    expect(generateMock).toHaveBeenCalledTimes(2);
+  });
+
   it('production backoff rides out a 503 burst that outlasts the first retries', async () => {    // Regression: real "high demand" bursts lasted minutes, so the shipped
     // schedule must cover 3 retries (2s/15s/60s). Not overridden in beforeEach.
     vi.useFakeTimers();
