@@ -40,6 +40,7 @@ describe('ScannerService', () => {
         create: vi.fn().mockResolvedValue({ id: 'scan-1' }),
         update: vi.fn().mockResolvedValue({}),
         findFirst: vi.fn().mockResolvedValue(null),
+        findMany: vi.fn().mockResolvedValue([]),
       },
     };
     gmailMock = {
@@ -155,6 +156,85 @@ describe('ScannerService', () => {
     expect(armed.data.nextScanAt.getTime()).toBeGreaterThan(Date.now());
     // ...but arming the schedule is not advancing the cursor
     expect(armed.data.lastScannedAt).toBeUndefined();
+  });
+
+  it('retries a failed catch-up chunk in minutes instead of losing a whole day', async () => {
+    // Regression: a multi-day downtime catch-up died on chunk 2, and the
+    // failure path armed the NEXT midnight — so a flaky network meant one
+    // 3-day chunk of progress per successful day at best.
+    const staleWindowEnd = new Date(Date.now() - 2 * 60 * 60 * 1000); // 2h behind
+    gmailMock.fetchEmails.mockRejectedValue(new Error('Gmail API unreachable'));
+
+    await service.runScanPipeline(
+      userId,
+      'scan-1',
+      new Date(staleWindowEnd.getTime() - 3 * 24 * 3600 * 1000),
+      staleWindowEnd,
+      'UTC',
+    );
+
+    const armed = prismaMock.user.updateMany.mock.calls.find(
+      ([args]: any[]) => args.where.id === userId,
+    )?.[0];
+    const delay = armed.data.nextScanAt.getTime() - Date.now();
+    expect(delay).toBeGreaterThan(0);
+    expect(delay).toBeLessThan(10 * 60 * 1000);
+  });
+
+  it('falls back to the midnight rhythm once failures repeat within the hour', async () => {
+    // Each doomed attempt burns free-tier calls (20/day), so quick retries are
+    // bounded rather than endless.
+    const staleWindowEnd = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    gmailMock.fetchEmails.mockRejectedValue(new Error('Gmail API unreachable'));
+    prismaMock.scanLog.findMany.mockResolvedValue([
+      { id: 'f1' },
+      { id: 'f2' },
+      { id: 'f3' },
+    ]);
+
+    await service.runScanPipeline(
+      userId,
+      'scan-1',
+      new Date(staleWindowEnd.getTime() - 3 * 24 * 3600 * 1000),
+      staleWindowEnd,
+      'UTC',
+    );
+
+    const armed = prismaMock.user.updateMany.mock.calls.find(
+      ([args]: any[]) => args.where.id === userId,
+    )?.[0];
+    expect(armed.data.nextScanAt.getTime() - Date.now()).toBeGreaterThan(
+      60 * 60 * 1000,
+    );
+  });
+
+  it('leaves a held digest slot alone when the scan completes', async () => {
+    // The notify orchestrator defers a digest while a scan runs, leaving
+    // nextNotifyAt in the past. Recomputing it on completion pushed that
+    // overdue digest to tomorrow — cancelling the push about the very events
+    // the scan just found.
+    prismaMock.user.findUnique.mockResolvedValue({
+      notificationTime: '07:00',
+      nextNotifyAt: new Date(Date.now() - 60 * 1000),
+    });
+    gmailMock.fetchEmails.mockResolvedValue([candidateEmail]);
+    aiMock.classifyEmailBatch.mockResolvedValue(
+      batchResult('msg-1', { title: 'Technical assessment' }),
+    );
+
+    await service.runScanPipeline(
+      userId,
+      'scan-1',
+      new Date(Date.now() - 24 * 3600 * 1000),
+      new Date(),
+      'UTC',
+    );
+
+    const userUpdate = prismaMock.user.update.mock.calls.find(
+      ([args]: any[]) => args.where.id === userId,
+    )?.[0];
+    expect(userUpdate.data.nextNotifyAt).toBeUndefined();
+    expect(userUpdate.data.lastScannedAt).toBeInstanceOf(Date);
   });
 
   it('fails the scan and holds the cursor when classification errors on every candidate', async () => {

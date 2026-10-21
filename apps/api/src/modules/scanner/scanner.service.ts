@@ -221,7 +221,7 @@ export class ScannerService {
 
       const scanUser = await this.prisma.user.findUnique({
         where: { id: userId },
-        select: { notificationTime: true },
+        select: { notificationTime: true, nextNotifyAt: true },
       });
 
       // If this scan was only a bounded chunk of a long catch-up, chain the
@@ -229,6 +229,14 @@ export class ScannerService {
       const completedAt = new Date();
       const stillBehind =
         completedAt.getTime() - windowEnd.getTime() > 10 * 60 * 1000;
+
+      // The notify orchestrator defers a digest while this scan is in flight,
+      // leaving nextNotifyAt in the past as a held slot. Recomputing it here
+      // would push an overdue digest to tomorrow — i.e. the scan that produced
+      // the events cancels the push about them — so leave a pending slot alone
+      // and let the next notify tick fire it.
+      const digestPending =
+        scanUser?.nextNotifyAt != null && scanUser.nextNotifyAt <= completedAt;
 
       await this.prisma.user.update({
         where: { id: userId },
@@ -241,11 +249,15 @@ export class ScannerService {
             : getNextMidnight(userTimezone, completedAt),
           // Same arming for the morning digest (nextNotifyAt is otherwise only
           // set when the user edits settings)
-          nextNotifyAt: getNextScheduledTime(
-            scanUser?.notificationTime ?? '07:00',
-            userTimezone,
-            completedAt,
-          ),
+          ...(digestPending
+            ? {}
+            : {
+                nextNotifyAt: getNextScheduledTime(
+                  scanUser?.notificationTime ?? '07:00',
+                  userTimezone,
+                  completedAt,
+                ),
+              }),
           // Advance the scan cursor only on success; failed scans leave the
           // gap for the next run to cover (event upserts dedupe any overlap)
           lastScannedAt: windowEnd,
@@ -267,11 +279,29 @@ export class ScannerService {
       });
       // nextScanAt is otherwise armed only on success, so a user whose very
       // first scan fails (AI outage during onboarding) would never be picked
-      // up by the nightly orchestrator. Arm tomorrow's midnight regardless;
-      // updateMany so a since-deleted user doesn't throw here.
+      // up by the nightly orchestrator. While the cursor is genuinely behind,
+      // retry in minutes rather than losing a whole day of the catch-up — but
+      // stop escalating once failures repeat, since each doomed attempt burns
+      // free-tier calls. updateMany so a since-deleted user doesn't throw here.
+      const recentFailures = await this.prisma.scanLog.findMany({
+        where: {
+          userId,
+          status: ScanStatus.FAILED,
+          startedAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
+        },
+        select: { id: true },
+      });
+      const behindByMs = Date.now() - windowEnd.getTime();
+      const retrySoon =
+        behindByMs > 10 * 60 * 1000 && recentFailures.length < 3;
+
       await this.prisma.user.updateMany({
         where: { id: userId },
-        data: { nextScanAt: getNextMidnight(userTimezone, new Date()) },
+        data: {
+          nextScanAt: retrySoon
+            ? new Date(Date.now() + 5 * 60 * 1000)
+            : getNextMidnight(userTimezone, new Date()),
+        },
       });
     }
   }
