@@ -3,10 +3,11 @@
 > **The intelligent, privacy-first email-to-calendar assistant that ensures you never miss a deadline, interview, assessment, or flight.**
 
 [![Monorepo](https://img.shields.io/badge/monorepo-pnpm%20workspaces-f69220?logo=pnpm)](https://pnpm.io/)
-[![Backend](https://img.shields.io/badge/backend-NestJS%2011-ea2845?logo=nestjs)](https://nestjs.com/)
-[![Frontend](https://img.shields.io/badge/frontend-Next.js%2015%20App%20Router-black?logo=next.js)](https://nextjs.org/)
+[![Backend](https://img.shields.io/badge/backend-NestJS%2012-ea2845?logo=nestjs)](https://nestjs.com/)
+[![Frontend](https://img.shields.io/badge/frontend-Next.js%2016%20App%20Router-black?logo=next.js)](https://nextjs.org/)
 [![Database](https://img.shields.io/badge/database-Prisma%207%20%2B%20Neon-00e699?logo=prisma)](https://prisma.io/)
-[![AI Model](https://img.shields.io/badge/AI-Gemini%202.0%20Flash-4285F4?logo=google)](https://aistudio.google.com/)
+[![AI Model](https://img.shields.io/badge/AI-Gemini%20Flash-4285F4?logo=google)](https://aistudio.google.com/)
+[![Mobile](https://img.shields.io/badge/mobile-Capacitor%207-119EFF?logo=capacitor)](https://capacitorjs.com/)
 [![Queue](https://img.shields.io/badge/queue-BullMQ%20%2B%20Upstash-ff4438?logo=redis)](https://bullmq.io/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x%20ESM-3178c6?logo=typescript)](https://www.typescriptlang.org/)
 
@@ -33,7 +34,8 @@ Instead of cluttering your calendar with automated guesswork, Nudge places **hum
   - **Automated 7-Day Purge**: Detected events and scan logs are automatically expunged from the database 7 days post-event date.
 
 - 🤖 **Gemini Flash Classification Pipeline**:
-  - Schema-enforced structured JSON output via Zod validation.
+  - Uses `@google/genai` (defaults to `gemini-3.8-flash` with backoff and `gemini-flash-lite-latest` fallback on 503 load-shedding).
+  - Batched classification with schema-enforced structured JSON output via Zod validation.
   - Automatic hallucination & past-date rejection.
   - Confidence scoring threshold (defaults to `>= 0.75`).
   - Heuristic pre-filtering blocks marketing newsletters, receipts, notifications, and social spam before ever calling the LLM.
@@ -47,8 +49,9 @@ Instead of cluttering your calendar with automated guesswork, Nudge places **hum
   - **Nightly Scan Engine**: Runs a 60-second cron check matching users crossing their local midnight. Advanced cursor pointers guarantee **zero double-scanning**.
   - **Morning Digest Orchestrator**: Sends a personalized morning briefing via Resend and Web Push at the user's configured hour (e.g. 08:00 AM).
 
-- 🎨 **Modern Minimalist UI**:
-  - Built with Next.js 15 App Router, React 19, and tailored dark-mode design tokens.
+- 🎨 **Modern Minimalist UI & Android Wrapper**:
+  - Built with Next.js 16 App Router, React 19, and tailored dark-mode design tokens.
+  - Packaged with Capacitor 7 (`apps/mobile`) for Android push notifications and native browser OAuth flows.
   - Interactive radar scanner onboarding screen with real-time backfill progress polling.
   - Dedicated views for **Pending**, **Dismissed** (with 1-click restore), and **History**.
   - Timezone selector, notification time picker, and custom reminder chip manager.
@@ -62,7 +65,7 @@ Nudge is organized as a clean `pnpm` monorepo:
 ```
 nudge/
 ├── apps/
-│   ├── api/                   # NestJS 11 REST API & Background Orchestrator
+│   ├── api/                   # NestJS 12 REST API & Background Orchestrator
 │   │   ├── prisma/            # Prisma 7 schema & PostgreSQL adapter config
 │   │   ├── src/
 │   │   │   ├── common/        # AES-256 crypto, timezone math, utilities
@@ -77,8 +80,9 @@ nudge/
 │   │   │   │   ├── scheduler/ # Nightly scan, morning digest & auto-delete sweeps
 │   │   │   │   └── settings/  # User preferences & reminder defaults
 │   │   │   └── prisma/        # PrismaService with @prisma/adapter-pg
-│   │   └── test/              # Vitest unit test suites & E2E specs
-│   └── web/                   # Next.js 15 App Router Web App
+│   │   └── test/              # 17 Vitest unit & E2E test suites
+│   ├── mobile/                # Capacitor 7 Android wrapper
+│   └── web/                   # Next.js 16 App Router Web App
 │       ├── app/               # Landing page, dashboard, onboarding, settings
 │       ├── components/        # EventCard, Navbar, EmptyState
 │       ├── lib/               # Web Push service worker registration & helpers
@@ -143,7 +147,7 @@ flowchart TD
 ### 1. Clone & Install
 
 ```bash
-git clone https://github.com/yourusername/nudge.git
+git clone https://github.com/i-am-Shekinah/nudge.git
 cd nudge
 pnpm install
 ```
@@ -216,7 +220,7 @@ Visit [`http://localhost:3000`](http://localhost:3000) to open the Nudge landing
 
 ## 🧪 Testing & Quality Assurance
 
-Nudge includes automated unit test suites and end-to-end integration specifications:
+Nudge includes 17 automated Vitest unit and end-to-end test suites (104 test cases):
 
 ```bash
 # Run unit tests (Vitest)
